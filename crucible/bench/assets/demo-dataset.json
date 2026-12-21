@@ -1,0 +1,160 @@
+{
+  "id": "demo",
+  "name": "通用文本与产物评测",
+  "cases": [
+    {
+      "id": "checklist",
+      "name": "检查清单",
+      "tags": [
+        "artifact",
+        "checklist"
+      ],
+      "prompt": "生成 report.txt，包含任务状态和负责人，然后回复 done。",
+      "baseline": {
+        "report.txt": "Draft\n"
+      },
+      "expected": {
+        "completion": "done",
+        "required_text": "任务状态和负责人"
+      },
+      "replay": {
+        "demo-balanced": {
+          "answer": "done",
+          "artifacts": {
+            "report.txt": "任务状态和负责人\n"
+          },
+          "trace": [
+            {
+              "type": "tool",
+              "name": "read_input"
+            },
+            {
+              "type": "tool",
+              "name": "write_report"
+            }
+          ],
+          "tokens": 120,
+          "latency_ms": 180
+        },
+        "demo-fast": {
+          "answer": "done",
+          "artifacts": {
+            "report.txt": "任务状态和负责人\n"
+          },
+          "trace": [
+            {
+              "type": "tool",
+              "name": "read_input"
+            },
+            {
+              "type": "tool",
+              "name": "write_report"
+            }
+          ],
+          "tokens": 70,
+          "latency_ms": 95
+        }
+      }
+    },
+    {
+      "id": "summary",
+      "name": "活动摘要",
+      "tags": [
+        "artifact",
+        "summary"
+      ],
+      "prompt": "生成 report.txt，包含活动日期和地点，然后回复 done。",
+      "baseline": {
+        "report.txt": "Draft\n"
+      },
+      "expected": {
+        "completion": "done",
+        "required_text": "活动日期和地点"
+      },
+      "replay": {
+        "demo-balanced": {
+          "answer": "done",
+          "artifacts": {
+            "report.txt": "活动日期和地点\n"
+          },
+          "trace": [
+            {
+              "type": "tool",
+              "name": "read_input"
+            },
+            {
+              "type": "tool",
+              "name": "write_report"
+            }
+          ],
+          "tokens": 135,
+          "latency_ms": 210
+        },
+        "demo-fast": {
+          "answer": "done",
+          "artifacts": {},
+          "trace": [
+            {
+              "type": "tool",
+              "name": "read_input"
+            }
+          ],
+          "tokens": 80,
+          "latency_ms": 115
+        }
+      }
+    },
+    {
+      "id": "flow",
+      "name": "流程草图",
+      "tags": [
+        "artifact",
+        "flow"
+      ],
+      "prompt": "生成 report.txt，包含开始和完成两个节点，然后回复 done。",
+      "baseline": {
+        "report.txt": "Draft\n"
+      },
+      "expected": {
+        "completion": "done",
+        "required_text": "开始和完成两个节点"
+      },
+      "replay": {
+        "demo-balanced": {
+          "answer": "done",
+          "artifacts": {
+            "report.txt": "开始和完成两个节点\n"
+          },
+          "trace": [
+            {
+              "type": "tool",
+              "name": "read_input"
+            },
+            {
+              "type": "tool",
+              "name": "write_report"
+            }
+          ],
+          "tokens": 150,
+          "latency_ms": 240
+        },
+        "demo-fast": {
+          "answer": "partial",
+          "artifacts": {},
+          "trace": [
+            {
+              "type": "tool",
+              "name": "read_input"
+            },
+            {
+              "type": "tool",
+              "name": "write_report"
+            }
+          ],
+          "tokens": 90,
+          "latency_ms": 135
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "id": "demo",
+  "name": "Agent 执行质量",
+  "dataset": "demo",
+  "instruction": "只使用任务提供的材料，输出要求的文件。",
+  "evaluators": [
+    {
+      "id": "tool-contract",
+      "phase": "process",
+      "type": "assert",
+      "rules": [
+        {
+          "field": "tools",
+          "op": "eq",
+          "value": [
+            "read_input",
+            "write_report"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "budget",
+      "phase": "process",
+      "type": "rubric",
+      "threshold": 0.5,
+      "rules": [
+        {
+          "field": "steps",
+          "op": "lte",
+          "value": 3
+        },
+        {
+          "field": "tokens",
+          "op": "lte",
+          "value": 180
+        }
+      ]
+    },
+    {
+      "id": "completion",
+      "phase": "outcome",
+      "type": "assert",
+      "rules": [
+        {
+          "field": "answer",
+          "op": "eq",
+          "expected": "completion"
+        }
+      ]
+    },
+    {
+      "id": "artifact-coverage",
+      "phase": "outcome",
+      "type": "rubric",
+      "threshold": 1,
+      "artifact_paths": [
+        "report.txt"
+      ],
+      "include_diff": true,
+      "rules": [
+        {
+          "field": "artifacts/report.txt",
+          "op": "contains",
+          "expected": "required_text"
+        },
+        {
+          "field": "diff/report.txt",
+          "op": "contains",
+          "value": "-Draft"
+        }
+      ]
+    }
+  ]
+}
