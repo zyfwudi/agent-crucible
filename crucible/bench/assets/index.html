@@ -8,11 +8,18 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <header>
-    <div class="brand"><span class="mark" aria-hidden="true">C</span><div>Agent Crucible<small>本地评测工作台</small></div></div>
-    <nav aria-label="工作台"><a href="#datasets">数据集</a><a href="#suites">评测配置</a><a href="#run">发起评测</a><a href="#history">运行历史</a></nav>
+  <header class="rail">
+    <div class="brand" title="Agent Crucible"><span class="mark" aria-hidden="true">C</span><span class="brand-name">Crucible</span></div>
+    <nav aria-label="工作台">
+      <a href="#datasets" title="数据集"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="7" ry="3"/><path d="M5 5v14c0 4 14 4 14 0V5M5 12c0 4 14 4 14 0"/></svg><span>数据集</span></a>
+      <a href="#suites" title="评测配置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" class="knob"/><circle cx="15" cy="12" r="2" class="knob"/><circle cx="8" cy="18" r="2" class="knob"/></svg><span>评测配置</span></a>
+      <a href="#run" title="发起评测"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z"/></svg><span>发起评测</span></a>
+      <a href="#history" title="运行历史"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15l4-5 4 3 4-6"/></svg><span>运行历史</span></a>
+    </nav>
+    <span class="rail-footer" title="本地评测工作台">本地</span>
   </header>
   <main>
+    <div class="topbar"><div class="breadcrumb"><span>Agent Crucible</span><span class="crumb">/</span><strong id="page-title">数据集</strong></div><span class="local-indicator"><i></i> Local workspace</span></div>
     <div id="notice" role="status" aria-live="polite" hidden></div>
     <div id="app"></div>
   </main>

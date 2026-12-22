@@ -23,12 +23,12 @@ def parser():
     p = commands.add_parser("run", help="Run a suite and persist its report")
     p.add_argument("suite")
     p.add_argument("--dataset")
-    p.add_argument("--model", default="demo-balanced")
-    p.add_argument("--executor", choices=["replay", "http"], default="replay")
+    p.add_argument("--model")
+    p.add_argument("--executor", choices=["replay", "http"])
     p.add_argument("--case", action="append", dest="case_ids")
-    p.add_argument("--repeats", type=int, default=1)
-    p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--schedule", choices=["rounds", "pool"], default="rounds")
+    p.add_argument("--repeats", type=int)
+    p.add_argument("--workers", type=int)
+    p.add_argument("--schedule", choices=["rounds", "pool"])
     p.add_argument("--fail-on-regression", action="store_true",
                    help="Nonzero exit if any trial does not pass (including pending or errors)")
     commands.add_parser("history")
@@ -69,9 +69,7 @@ def main(argv=None):
                 output = store.documents(kind)
         elif cmd == "run":
             plugins = adapters.load(args.plugin)
-            options = vars(args).copy()
-            if options["dataset"] is None:
-                options.pop("dataset")
+            options = {key: value for key, value in vars(args).items() if value is not None}
             job = store.start(args.suite, options, http=plugins["agent"] is not None)
             store.execute(job, **plugins)
             output = store.report(job[0], trials=False)

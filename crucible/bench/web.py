@@ -71,6 +71,8 @@ def server(store, adapters, port):
                         self.send(store.documents(kind))
                 elif not post and len(route) == 3 and route[:2] in (["api", "datasets"], ["api", "suites"]):
                     self.send(store.get(route[1], schema.key(route[2])))
+                elif not post and len(route) == 4 and route[:2] == ["api", "datasets"] and route[3] == "leaderboard":
+                    self.send(store.leaderboard(schema.key(route[2])))
                 elif path == "/api/runs":
                     if not post:
                         self.send(store.history())

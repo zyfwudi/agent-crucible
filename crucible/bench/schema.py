@@ -172,6 +172,19 @@ def suite(data):
     string(data.get("name"), "suite name", 200)
     key(data.get("dataset"), "dataset id")
     string(data.get("instruction", ""), "instruction", empty=True)
+    defaults = obj(data.get("run_defaults", {}), "run defaults")
+    if set(defaults) - {"executor", "model", "repeats", "workers", "schedule"}:
+        raise ValueError("Unknown run default")
+    if "executor" in defaults and defaults["executor"] not in ("replay", "http"):
+        raise ValueError("Invalid default executor")
+    if "schedule" in defaults and defaults["schedule"] not in ("rounds", "pool"):
+        raise ValueError("Invalid default schedule")
+    if "model" in defaults:
+        string(defaults["model"], "default model", 120)
+    if "repeats" in defaults:
+        integer(defaults["repeats"], 1, 50, "default repeats")
+    if "workers" in defaults:
+        integer(defaults["workers"], 1, 32, "default workers")
     evaluators = items(data.get("evaluators"), "evaluators", 30)
     if not evaluators:
         raise ValueError("Suite has no evaluators")

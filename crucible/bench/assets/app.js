@@ -66,9 +66,162 @@ function editor(info, dataset) {
     muted(dataset?"每条用例含 ID、任务、标签；可配置预期、基线产物和离线回放。":"可粘贴完整配置；保存按钮以当前打开的编辑模式为准。"),
     field(dataset?"用例列表":"评测配置",value)), read:()=>JSON.parse(value.value)};
 }
+function downloadJson(name,data) {
+  const url=URL.createObjectURL(new Blob([pretty(data)+"\n"],{type:"application/json"}));
+  const a=el("a",{href:url,download:name});document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function tags(values) { return values.map(t=>el("span",{class:"tag"},t)); }
+function scoreTable(rows) {
+  const metrics=[...new Set(rows.flatMap(r=>Object.keys(r.summary.metrics)))];
+  const ranked=[...rows].sort((a,b)=>(b.summary.pass_rate??-1)-(a.summary.pass_rate??-1)||(b.summary.average??-1)-(a.summary.average??-1));
+  const best=ranked.find(r=>r.summary.pending===0&&r.summary.error===0&&r.summary.completed===r.summary.total&&r.summary.pass_rate!=null);
+  return table(["模型","通过率","平均分","P95 ms","平均 Token","异常 / 待审",...metrics],ranked.map(r=>{
+    const s=r.summary;
+    return [row(el("a",{href:"#report/"+id(r.id)},r.model),best&&r.id===best.id?el("span",{class:"tag"},"最佳"):null),
+      row(pct(s.pass_rate),s.pass_rate!=null?el("progress",{class:"chartbar",max:1,value:s.pass_rate}):null),
+      num(s.average),num(s.p95_ms),num(s.average_tokens),s.error+" / "+s.pending,
+      ...metrics.map(m=>s.metrics[m]?num(s.metrics[m].average):"—")];
+  }));
+}
+function datasetBoard(groups) {
+  const body=el("div");
+  if(!groups.length)return card(el("h2",{},"模型表现"),muted("当前数据集版本没有已完成的评测。运行后，这里会显示模型横向结果。"));
+  const cohort=select(groups.map(g=>[g.id,g.suite+" · "+g.case_count+" 用例 × "+g.repeats+" 轮 · "+g.executor+" · "+g.suite_version.slice(0,6)]));cohort.setAttribute("aria-label","对比口径");
+  function show(){
+    const g=groups.find(x=>x.id===cohort.value);
+    body.replaceChildren(scoreTable(g.rows),muted("每个模型显示同组最新完成的一次运行；通过率按已评分试验计算。耗时比较需保持并发与调度一致。"));
+  }
+  cohort.addEventListener("change",show);show();
+  return card(el("div",{class:"toolbar"},el("h2",{},"模型表现"),el("div",{class:"row"},mutedInline("对比口径"),cohort)),body);
+}
+async function datasetsPage(selected,stamp) {
+  const list=await api("datasets");
+  if(!isCurrent(stamp))return;
+  const picked=selected||list[0]?.id||"~new";
+  let item=picked==="~new"?{id:"",name:"",description:"",cases:[]} : await api("datasets/"+id(picked));
+  if(!isCurrent(stamp))return;
+  const groups=picked==="~new"?[]:await api("datasets/"+id(picked)+"/leaderboard");
+  if(!isCurrent(stamp))return;
+  const content=el("div"),side=el("aside",{class:"sidebar","aria-label":"数据集列表"},
+    btn("＋ 新建数据集",()=>{location.hash="datasets/~new";},true),
+    list.map(r=>el("button",{type:"button","aria-pressed":String(r.id===picked),onclick:()=>{location.hash="datasets/"+id(r.id);}},r.name,el("small",{},r.cases+" 个用例"))));
+  app.replaceChildren(el("div",{class:"layout"},side,content));
+  function display(){
+    const search=input("",{type:"search",placeholder:"搜索名称 / ID / 标签","aria-label":"筛选用例"});
+    const caseList=el("div");
+    function draw(){
+      const q=search.value.toLowerCase().trim();
+      const filtered=item.cases.filter(c=>[c.id,c.name,c.prompt,...(c.tags||[])].join(" ").toLowerCase().includes(q));
+      caseList.replaceChildren(...filtered.map(c=>el("details",{},el("summary",{},el("span",{class:"case-title"},c.name||c.id,mutedInline(c.id),tags(c.tags||[]))),
+        el("div",{class:"case-editor"},el("h3",{},"任务指令"),el("pre",{},c.prompt),
+          ...[["输入",c.input],["预期",c.expected],["基线产物",c.baseline]].filter(x=>x[1]&&Object.keys(x[1]).length).map(([label,value])=>el("details",{},el("summary",{},label),el("pre",{},pretty(value)))),
+          muted("回放模型："+(Object.keys(c.replay||{}).join(" / ")||"未设置"))))),
+        ...(filtered.length?[]:[muted("没有匹配用例。")]));
+    }
+    search.addEventListener("input",draw);draw();
+    content.replaceChildren(el("div",{class:"toolbar data-head"},el("div",{},el("h1",{},item.name),muted(item.description||"")),row(
+      btn("导出 JSON",()=>downloadJson(item.id+".json",item)),
+      btn("编辑",()=>edit()),el("a",{href:"#run?dataset="+id(item.id),class:"primary-link"},"运行此数据集"))),
+      datasetBoard(groups),
+      card(el("div",{class:"toolbar case-list-head"},el("h2",{},"测试用例（"+item.cases.length+" 道题）"),el("div",{class:"field"},search)),
+      caseList));
+  }
+  function edit(initial=item){
+    const slug=input(initial.id,{disabled:picked!=="~new",placeholder:"dataset-v1"});
+    const name=input(initial.name,{placeholder:"数据集名称"});
+    const desc=text(initial.description||"");
+    const entries=[],listNode=el("div");
+    const raw=text("","json");
+    const pane=el("div");
+    let mode="form";
+    function addCase(c,open=false){
+      const cid=input(c.id||"",{placeholder:"case-id"}), title=input(c.name||""), tag=input((c.tags||[]).join(", "));
+      const prompt=text(c.prompt||"");
+      const payloads=["input","expected","baseline","replay"].map(k=>[k,text(pretty(c[k]||{}),"json")]);
+      const entry={};
+      const heading=el("span",{class:"case-title"},c.name||c.id||"新用例");
+      title.addEventListener("input",()=>{heading.textContent=title.value||cid.value||"新用例"});
+      cid.addEventListener("input",()=>{if(!title.value)heading.textContent=cid.value||"新用例"});
+      const detail=el("details",{},el("summary",{},heading),el("div",{class:"case-editor"},
+        el("div",{class:"fields"},field("用例 ID",cid),field("用例名称",title),field("标签（逗号分隔）",tag)),
+        field("任务 Prompt",prompt),
+        ...payloads.map(([k,v])=>el("details",{},el("summary",{},({input:"输入数据",expected:"预期答案与评分材料",baseline:"基线文件",replay:"模型回放数据"})[k]),field(k+" JSON",v))),
+        btn("移除此用例",()=>{entries.splice(entries.indexOf(entry),1);detail.remove();})));
+      detail.open=open;
+      entry.node=detail;entry.read=()=>({...c,id:cid.value,name:title.value||cid.value,prompt:prompt.value,
+        tags:tag.value.split(",").map(t=>t.trim()).filter(Boolean),
+        ...Object.fromEntries(payloads.map(([k,v])=>[k,JSON.parse(v.value)]))});
+      entries.push(entry);listNode.append(detail);
+    }
+    initial.cases.forEach(c=>addCase(c));
+    if(!entries.length)addCase({id:"case-1"},true);
+    const form=el("div",{},card(el("h2",{},"基础信息"),el("div",{class:"fields"},field("数据集 ID",slug),field("名称",name)),field("说明",desc)),
+      card(el("div",{class:"toolbar"},el("h2",{},"测试用例"),btn("＋ 添加用例",()=>addCase({},true))),listNode));
+    const readForm=()=>({...initial,id:slug.value,name:name.value,description:desc.value,cases:entries.map(e=>e.read())});
+    const read=()=>mode==="form"?readForm():JSON.parse(raw.value);
+    const save=btn("保存数据集",async()=>{
+      const data=read();
+      if(picked!=="~new"&&data.id!==picked)throw Error("不能改变已有数据集 ID");
+      const saved=await api("datasets",data);
+      if(saved.id!==picked)location.hash="datasets/"+id(saved.id);
+      else {item=saved;await route();message("数据集已保存");}
+    },true);
+    const file=el("input",{type:"file",accept:"application/json,.json","aria-label":"导入数据集 JSON"});
+    file.addEventListener("change",async()=>{
+      try{
+        if(!file.files[0])return;
+        if(file.files[0].size>2_000_000)throw Error("文件超过 2 MB");
+        const next=JSON.parse(await file.files[0].text());
+        if(!Array.isArray(next.cases))throw Error("数据集必须包含 cases 列表");
+        if(picked!=="~new"&&next.id!==picked)throw Error("不能改变已有数据集 ID");
+        edit(next);
+      }catch(e){message(e.message,true);}
+    });
+    const toggle=btn("表单 / JSON",()=>{
+      if(mode==="form"){raw.value=pretty(readForm());mode="json";pane.replaceChildren(card(field("完整数据集 JSON",raw)));}
+      else {const next=read();if(!Array.isArray(next.cases))throw Error("数据集必须包含 cases 列表");edit(next);}
+    });
+    pane.append(form);
+    content.replaceChildren(el("div",{class:"toolbar data-head"},el("h1",{},picked==="~new"?"新建数据集":"编辑数据集"),row(toggle)),
+      pane,el("div",{class:"savebar"},row(field("导入 JSON",file),btn("取消",()=>{if(picked==="~new")location.hash="datasets";else display();})),save));
+  }
+  if(picked==="~new")edit();else display();
+}
+function structuredRules(ev) {
+  if(!ev.rulesDraft)ev.rulesDraft=(ev.rules||[{field:ev.phase==="process"?"steps":"answer",op:"exists"}]).map(r=>({
+    field:r.field,op:r.op,source:"expected" in r?"expected":"value",
+    raw:"expected" in r?r.expected:("value" in r?pretty(r.value):""),weight:r.weight??1
+  }));
+  const node=el("div",{class:"rule-list"});
+  function draw(){
+    node.replaceChildren(...ev.rulesDraft.map((r,i)=>{
+      const f=input(r.field,{placeholder:ev.phase==="process"?"tools / steps / tokens":"answer / artifacts / diff"});
+      const op=select([["eq","等于"],["contains","包含"],["exists","存在"],["lte","≤"],["gte","≥"],["subset","包含全部"]],r.op);
+      const source=select([["value","固定值"],["expected","用例预期"]],r.source);
+      const raw=input(r.raw,{placeholder:r.source==="expected"?"expected 路径":"JSON 值，例如 3 或 \"done\""});
+      const w=input(r.weight,{type:"number",min:0.000001,max:1000,step:"any"});
+      f.addEventListener("input",()=>r.field=f.value);
+      op.addEventListener("change",()=>{r.op=op.value;draw();});
+      source.addEventListener("change",()=>{r.source=source.value;raw.placeholder=r.source==="expected"?"expected 路径":"JSON 值";});
+      raw.addEventListener("input",()=>r.raw=raw.value);
+      w.addEventListener("input",()=>r.weight=w.valueAsNumber);
+      source.disabled=raw.disabled=r.op==="exists";w.disabled=ev.type!=="rubric";
+      return el("div",{class:"rule-row"},field("字段",f),field("规则",op),field("目标来源",source),field("目标值",raw),field("权重",w),
+        btn("移除",()=>{ev.rulesDraft.splice(i,1);draw();}));
+    }),btn("＋ 添加规则",()=>{ev.rulesDraft.push({field:ev.phase==="process"?"steps":"answer",op:"exists",source:"value",raw:"",weight:1});draw();}));
+  }
+  draw();return node;
+}
+function rulesFrom(drafts) {
+  return drafts.map(r=>{const out={field:r.field,op:r.op,weight:r.weight};
+    if(r.op!=="exists")out[r.source]=r.source==="expected"?r.raw:JSON.parse(r.raw);
+    return out;
+  });
+}
 async function documents(kind, selected, stamp) {
   const dataset = kind === "datasets", title = dataset?"数据集":"评测配置";
-  const [list, collections] = await Promise.all([api(kind), dataset?Promise.resolve([]):api("datasets")]);
+  const [list, collections, settings] = await Promise.all([api(kind), dataset?Promise.resolve([]):api("datasets"),api("settings")]);
   if (!isCurrent(stamp)) return;
   const picked = selected || list[0]?.id || "~new";
   let item = picked === "~new" ? (dataset ?
@@ -80,6 +233,13 @@ async function documents(kind, selected, stamp) {
   const description = dataset ? text(item.description || "") : text(item.instruction || "");
   const ds = select(collections.map(r=>[r.id,r.name]), item.dataset);
   const editPane = el("div");
+  const baseDefaults={executor:"replay",model:"demo-balanced",repeats:1,workers:4,schedule:"rounds"};
+  const defaults={...baseDefaults,...item.run_defaults};
+  const defaultExec=select([["replay","离线回放"],["http","HTTP Agent"]],defaults.executor);
+  const defaultModel=input(defaults.model);
+  const defaultRepeat=input(defaults.repeats,{type:"number",min:1,max:50,step:1});
+  const defaultWorkers=input(defaults.workers,{type:"number",min:1,max:32,step:1});
+  const defaultSchedule=select([["rounds","逐轮执行"],["pool","统一并发池"]],defaults.schedule);
   let read;
   let evaluators = !dataset ? structuredClone(item.evaluators) : null;
   let mode = dataset ? "fields" : "cards";
@@ -97,17 +257,26 @@ async function documents(kind, selected, stamp) {
         const fields = [];
         const add = (title, elem, onInput) => {elem.addEventListener("input",onInput);fields.push(field(title,elem));};
         if (typ==="assert" || typ==="rubric") {
-          const rules = text(ev.ruleDraft ?? pretty(ev.rules || [{field:ev.phase==="process"?"steps":"answer",op:"exists"}]),"json");
-          add("评分规则 JSON（field、op、value 或 expected）",rules,()=>{ev.ruleDraft=rules.value;});
+          fields.push(el("h3",{},"断言规则"),structuredRules(ev));
         }
         if (typ==="llm-judge") {
           const p = text(ev.prompt || ""), m = input(ev.model || "default");
           add("裁判 Prompt",p,()=>{ev.prompt=p.value;});
+          const promptFile=el("input",{type:"file",accept:".md,.txt,text/markdown,text/plain","aria-label":"导入裁判 Prompt 文件"});
+          promptFile.addEventListener("change",async()=>{try {
+            const file=promptFile.files[0];if(!file)return;
+            if(file.size>100000)throw Error("Prompt 文件超过 100 KB");
+            ev.prompt=await file.text();p.value=ev.prompt;
+          }catch(e){message(e.message,true);}});
+          fields.push(field("或导入本地 .md / .txt 模板",promptFile));
           add("裁判模型",m,()=>{ev.model=m.value;});
+          fields.push(muted(settings.judge?"裁判 HTTP 适配器已配置。":"裁判未连接；运行前需配置 CRUCIBLE_JUDGE_URL。"));
         }
         if (typ==="script") {
-          const plug = input(ev.plugin || "");
+          const plug = input(ev.plugin || "",{list:"plugins-"+index,placeholder:"输入或选择已注册的插件"});
           add("本地插件 ID",plug,()=>{ev.plugin=plug.value;});
+          fields.push(el("datalist",{id:"plugins-"+index},settings.plugins.map(v=>el("option",{value:v}))),
+            muted(settings.plugins.length?"已注册："+settings.plugins.join(" / "):"当前未注册评分插件，需在启动时使用 --plugin。"));
         }
         if (typ==="screenshot") {
           const shot=input(ev.screenshot || ""), ref=input(ev.reference || "");
@@ -141,25 +310,28 @@ async function documents(kind, selected, stamp) {
       phase.addEventListener("change",()=>{ev.phase=phase.value;configCards();});
       type.addEventListener("change",()=>{ev.type=type.value;renderExtra();});
       renderExtra();
-      return [ev.phase, card(el("div",{class:"fields"},field("名称 / ID",eid),field("类型",type),
+      return [ev.phase, el("div",{class:"paper evaluation-card"},el("div",{class:"fields"},field("名称 / ID",eid),field("类型",type),
         field("阶段",phase),field("通过阈值",threshold),field("权重",weight)),extra,btn("删除评估器",()=>{
           evaluators.splice(index,1);configCards();
         }))];
     });
-    read=()=>({...item,id:slug.value,name:name.value,dataset:ds.value,instruction:description.value,evaluators:evaluators.map(ev=>{
-      const {ruleDraft,...out}=ev;
-      if (["assert","rubric"].includes(ev.type)) out.rules=ruleDraft!=null?JSON.parse(ruleDraft):ev.rules || [{field:ev.phase==="process"?"steps":"answer",op:"exists"}];
+    read=()=>({...item,id:slug.value,name:name.value,dataset:ds.value,instruction:description.value,run_defaults:{executor:defaultExec.value,model:defaultModel.value,
+      repeats:defaultRepeat.valueAsNumber,workers:defaultWorkers.valueAsNumber,schedule:defaultSchedule.value},evaluators:evaluators.map(ev=>{
+      const {rulesDraft,...out}=ev;
+      if (["assert","rubric"].includes(ev.type)) out.rules=rulesDraft?rulesFrom(rulesDraft):ev.rules || [{field:ev.phase==="process"?"steps":"answer",op:"exists"}];
       return out;
     })});
-    editPane.replaceChildren(card(el("h2",{},"基础"),el("div",{class:"fields"},field("配置 ID",slug),field("评测名称",name),field("默认数据集",ds)),field("公共任务指令",description)),
+    editPane.replaceChildren(card(el("h2",{},"基础"),el("div",{class:"fields"},field("配置 ID",slug),field("评测名称",name),field("默认数据集",ds)),field("公共任务指令",description),muted("对每条用例的 Prompt 统一添加任务指令。")),
+      card(el("h2",{},"默认运行参数"),el("div",{class:"fields"},field("默认执行器",defaultExec),field("执行模型",defaultModel),field("重复次数",defaultRepeat),field("并发数",defaultWorkers),field("重复调度",defaultSchedule)),
+        muted("运行时允许覆盖；CLI 与 Web 使用相同默认值。HTTP Agent 的隔离由外部执行器负责。")),
       ...Object.entries(phases).map(([key,title])=>el("section",{},el("h2",{},title),
         muted(key==="process"?"工具调用、步骤、Token 和耗时。":"答案、文件内容和 diff；不把执行轨迹交给结果裁判。"),
-        boxes.filter(x=>x[0]===key).map(x=>x[1]), card(btn("添加"+title+"器",()=>{
+        boxes.filter(x=>x[0]===key).map(x=>x[1]), btn("＋ 添加"+title+"器",()=>{
           let idx=evaluators.length+1;
           while(evaluators.some(ev=>ev.id==="check-"+idx)) idx++;
           evaluators.push({id:"check-"+idx,type:"assert",phase:key,threshold:1});
           configCards();
-        })))));
+        }))));
   }
   function present() {
     if (dataset) {
@@ -172,12 +344,15 @@ async function documents(kind, selected, stamp) {
     } else if (mode==="cards") configCards();
     else {advanced=editor(item,false);editPane.replaceChildren(advanced.node);read=advanced.read;}
   }
-  const content = el("div",{},el("h1",{},title),muteScope(dataset),editPane,
-    card(row(!dataset ? btn("切换：表单 / JSON",()=>{const next=read();
+  const content = el("div",{},el("div",{class:"toolbar data-head"},el("h1",{},item.name||"新建评测配置"),mutedInline("评测机配置")),editPane,
+    el("div",{class:"savebar"},row(!dataset ? btn("切换：表单 / JSON",()=>{const next=read();
         if (!Array.isArray(next.evaluators)) throw Error("评估器必须是列表");
         if (picked!=="~new" && next.id!==picked) throw Error("不能在编辑模式修改已有配置 ID");
         item=next;slug.value=item.id;name.value=item.name;ds.value=item.dataset;
         description.value=item.instruction||"";evaluators=structuredClone(item.evaluators);
+        const d={...baseDefaults,...item.run_defaults};
+        defaultExec.value=d.executor;defaultModel.value=d.model;defaultRepeat.value=d.repeats;
+        defaultWorkers.value=d.workers;defaultSchedule.value=d.schedule;
         mode=mode==="cards"?"json":"cards";present();}) : null,
       btn("保存"+title,async()=>{
         const data=read();
@@ -185,8 +360,8 @@ async function documents(kind, selected, stamp) {
         const saved=await api(kind,data);
         if (saved.id!==picked) location.hash=kind+"/"+id(saved.id);
         else message(title+"已保存");
-      },true), !dataset && picked!=="~new" ? el("a",{href:"#run?suite="+id(picked)},"运行此配置") : null)));
-  const side=el("aside",{class:"paper sidebar","aria-label":title},
+      },true), !dataset && picked!=="~new" ? el("a",{href:"#run?suite="+id(picked)},"运行此配置") : null,btn("导出 JSON",()=>downloadJson((slug.value||"suite")+".json",read())))));
+  const side=el("aside",{class:"sidebar","aria-label":title},
     btn("＋ 新建"+title,()=>{location.hash=kind+"/~new";},true),
     list.map(r=>el("button",{type:"button","aria-pressed":String(picked===r.id),onclick:()=>{location.hash=kind+"/"+id(r.id);}},r.name)));
   app.replaceChildren(el("div",{class:"layout"},side,content));
@@ -195,75 +370,94 @@ async function documents(kind, selected, stamp) {
 function mutedInline(s) { return el("small",{},s); }
 function muteScope(dataset) { return muted(dataset?"维护任务和预期，预期不会发送给执行 Agent。":"配置两阶段评测。同一份配置可从 CLI 或 Web 发起运行。"); }
 async function runPage(params, stamp) {
-  const [suites,datasets,settings] = await Promise.all([api("suites"),api("datasets"),api("settings")]);
+  const [suites,datasets,settings,history] = await Promise.all([api("suites"),api("datasets"),api("settings"),api("runs")]);
   if (!isCurrent(stamp)) return;
   if (!suites.length || !datasets.length) throw Error("先创建数据集与评测配置。");
   const suite=select(suites.map(x=>[x.id,x.name]),params.get("suite")||suites[0].id);
   const dataset=select(datasets.map(x=>[x.id,x.name]));
-  const executor=select([["replay","离线回放"],...(settings.http?[["http","HTTP Agent"]]:[])]);
-  const model=input("demo-balanced",{list:"models"});
-  const models=el("datalist",{id:"models"});
-  const repeat=input(1,{type:"number",min:1,max:50,step:1});
-  const workers=input(4,{type:"number",min:1,max:32,step:1});
-  const schedule=select([["rounds","逐轮执行"],["pool","统一并发池"]]);
-  const search=input("",{type:"search",placeholder:"搜索名称 / ID / 标签"});
-  const casesNode=el("div",{class:"checks"});
-  const selection=el("b");
-  let cases=[], chosen=new Set(), version=0;
-  function updateCount() {
-    selection.textContent=chosen.size+" / "+cases.length+" 个用例 · "+(chosen.size*(repeat.valueAsNumber||0))+" 次试验";
-  }
-  function visible() {
-    const q=search.value.trim().toLowerCase();
+  const executor=select([["replay","离线回放"],["http",settings.http?"HTTP Agent":"HTTP Agent（未配置）"]]);
+  const model=input("",{list:"models",placeholder:"选择或输入模型标识"}), models=el("datalist",{id:"models"});
+  const repeat=input(1,{type:"number",min:1,max:50,step:1}),workers=input(4,{type:"number",min:1,max:32,step:1});
+  const schedule=select([["rounds","一轮一轮跑"],["pool","统一并发池"]]);
+  const search=input("",{type:"search",placeholder:"搜索名称 / ID / 标签","aria-label":"筛选用例"});
+  const casesNode=el("div",{class:"checks"}),selection=el("small"),summary=el("dl"),total=el("div",{class:"run-total"}),context=el("div",{class:"subtle-box"}),adaptersNote=el("p",{class:"muted"});
+  let cases=[],chosen=new Set(),version=0, config=null,loading=true;
+  const checkAll=el("input",{type:"checkbox","aria-label":"全选用例"});
+  function visible(){
+    const q=search.value.toLowerCase().trim();
     return cases.filter(c=>[c.id,c.name,...(c.tags||[])].join(" ").toLowerCase().includes(q));
   }
-  function redraw() {
+  function updateCount(){
+    const n=chosen.size*(repeat.valueAsNumber||0),subset=visible();
+    selection.textContent=chosen.size+" / "+cases.length+" 个用例";
+    checkAll.checked=subset.length>0&&subset.every(c=>chosen.has(c.id));
+    checkAll.indeterminate=!checkAll.checked&&subset.some(c=>chosen.has(c.id));
+    total.textContent=String(n)+" 次试验";
+    const groups=config?.evaluators||[], proc=groups.filter(e=>e.phase==="process").length,out=groups.length-proc;
+    summary.replaceChildren(...[
+      ["用例",chosen.size+" / "+cases.length],["轮次","× "+(repeat.value||"—")],["并发",workers.value||"—"],
+      ["调度",schedule.value==="rounds"?"一轮一轮跑":"统一并发池"],["执行器",executor.value==="replay"?"离线回放":"HTTP Agent"],
+      ["模型",model.value||"未选择"],["过程评测",proc+" 个评估器"],["结果评测",out+" 个评估器"],
+      ["隔离",executor.value==="replay"?"无需沙箱":"外部执行器负责"]].flatMap(([k,v])=>[el("dt",{},k),el("dd",{},v)]));
+    adaptersNote.textContent=executor.value==="http"?(settings.http?"HTTP 执行器已配置；任务隔离与沙箱由外部运行器负责。":"未配置 HTTP Agent，不能启动真实执行。"):"离线回放读取数据集内已有轨迹，不执行 Agent 或外部工具。";
+    start.disabled=loading||!chosen.size||!model.value||n>1000||(executor.value==="http"&&!settings.http)||
+      !Number.isInteger(repeat.valueAsNumber)||repeat.valueAsNumber<1||repeat.valueAsNumber>50||
+      !Number.isInteger(workers.valueAsNumber)||workers.valueAsNumber<1||workers.valueAsNumber>32;
+  }
+  function redraw(){
     casesNode.replaceChildren(...visible().map(c=>{
       const check=el("input",{type:"checkbox",checked:chosen.has(c.id),onchange:()=>{
-        if(check.checked) chosen.add(c.id); else chosen.delete(c.id);updateCount();
+        if(check.checked)chosen.add(c.id);else chosen.delete(c.id);updateCount();
       }});
-      return el("label",{class:"case"},check,c.name||c.id,mutedInline(" · "+c.id+" "+(c.tags||[]).join(" / ")));
+      return el("label",{class:"case"},check,c.name||c.id,tags(c.tags||[]),el("span",{class:"case-id"},c.id));
     }));
+    if(!casesNode.hasChildNodes()) casesNode.append(muted("没有匹配用例。"));
     updateCount();
   }
-  const start = btn("开始运行",async()=>{
+  const start=btn("开始运行",async()=>{
     const job=await api("runs",{suite:suite.value,dataset:dataset.value,executor:executor.value,model:model.value,
       repeats:repeat.valueAsNumber,workers:workers.valueAsNumber,schedule:schedule.value,case_ids:[...chosen]});
     location.hash="report/"+id(job.id);
   },true);
-  async function loadCases(fromSuite=false,preset=null) {
-    const n=++version;
-    start.disabled=true;
-    try {
-      if(fromSuite) {
+  async function loadCases(fromSuite=false,preset=null){
+    const n=++version;loading=true;start.disabled=true;
+    try{
+      if(fromSuite){
         const c=await api("suites/"+id(suite.value));
-        if(n!==version||!isCurrent(stamp)) return;
-        dataset.value=preset || c.dataset;
+        if(n!==version||!isCurrent(stamp))return;
+        config=c;dataset.value=preset||c.dataset;
+        const d={executor:"replay",model:"demo-balanced",repeats:1,workers:4,schedule:"rounds",...c.run_defaults};
+        executor.value=d.executor;model.value=d.model;repeat.value=d.repeats;workers.value=d.workers;schedule.value=d.schedule;
+        const proc=c.evaluators.filter(e=>e.phase==="process").length;
+        context.textContent="默认数据集："+c.dataset+"   ·   过程 "+proc+" · 结果 "+(c.evaluators.length-proc)+"   ·   "+(c.instruction?"已配置任务指令":"无公共指令");
       }
-      if(!dataset.value) throw Error("找不到默认数据集，请选择其他数据集。");
+      if(!dataset.value)throw Error("找不到默认数据集，请选择其他数据集。");
       const d=await api("datasets/"+id(dataset.value));
-      if(n!==version||!isCurrent(stamp)) return;
-      cases=d.cases;
-      chosen=new Set(cases.map(c=>c.id));
+      if(n!==version||!isCurrent(stamp))return;
+      cases=d.cases;chosen=new Set(cases.map(c=>c.id));
       const names=[...new Set(cases.flatMap(c=>Object.keys(c.replay||{})))];
       models.replaceChildren(...names.map(m=>el("option",{value:m})));
-      if(executor.value==="replay" && !names.includes(model.value)) model.value=names[0] || "";
-      start.disabled=false;redraw();
-    } catch(e) {if(n===version&&isCurrent(stamp)) {cases=[];chosen.clear();redraw();message(e.message,true);}}
+      if(executor.value==="replay"&&!names.includes(model.value))model.value=names[0]||"";
+      loading=false;redraw();
+    }catch(e){if(n===version&&isCurrent(stamp)){cases=[];chosen.clear();loading=false;redraw();message(e.message,true);}}
   }
-  suite.addEventListener("change",()=>loadCases(true));
-  dataset.addEventListener("change",()=>loadCases());
-  executor.addEventListener("change",()=>{if(executor.value==="http") model.value=""; else model.value=models.options[0]?.value||"";});
-  search.addEventListener("input",redraw);repeat.addEventListener("input",updateCount);
-  app.replaceChildren(el("h1",{},"发起评测"),muted("运行参数只影响本次执行，不覆盖已保存的配置。"),
-    card(el("h2",{},"评测目标"),el("div",{class:"fields"},field("评测配置",suite),field("数据集",dataset),
-      field("执行器",executor),field("模型",model),models),
-      muted(settings.http?"HTTP 执行器由启动 Web 的操作者配置。":"当前只启用离线回放；配置 HTTP Agent 后可测真实运行。")),
-    card(el("h2",{},"重复与并发"),el("div",{class:"fields"},field("重复次数",repeat),field("并发数",workers),field("调度",schedule))),
-    card(el("h2",{},"运行范围"),field("筛选用例",search),casesNode,row(
-      btn("选中筛选结果",()=>{visible().forEach(c=>chosen.add(c.id));redraw();}),
-      btn("清空",()=>{chosen.clear();redraw();}))),
-    card(row(selection,start)));
+  suite.addEventListener("change",()=>loadCases(true));dataset.addEventListener("change",()=>loadCases());
+  executor.addEventListener("change",()=>{if(executor.value==="http")model.value="";else model.value=models.options[0]?.value||"";updateCount();});
+  for(const c of [model,repeat,workers,schedule])c.addEventListener("input",updateCount);
+  search.addEventListener("input",redraw);checkAll.addEventListener("change",()=>{for(const c of visible())checkAll.checked?chosen.add(c.id):chosen.delete(c.id);redraw();});
+  const step=(n,title)=>el("h2",{},el("span",{class:"step"},n),title);
+  const main=el("div",{},card(step("1","目标"),field("评测机",suite),context),
+    card(step("2","本次覆盖"),muted("仅影响这次运行，不写回评测机。"),field("数据集",dataset),
+      el("div",{class:"fields"},field("执行器",executor),field("模型",model),models,field("重复次数",repeat),field("并发数",workers)),
+      field("重复调度",schedule),adaptersNote),
+    card(el("div",{class:"toolbar"},step("3","运行范围"),selection),muted("默认全选，可去掉本次不需要执行的用例。"),
+      row(el("label",{class:"case"},checkAll,"全选"),el("div",{class:"field grow"},search),
+        btn("反选",()=>{visible().forEach(c=>chosen.has(c.id)?chosen.delete(c.id):chosen.add(c.id));redraw();}),
+        btn("清空",()=>{chosen.clear();redraw();})),casesNode));
+  const right=el("aside",{class:"paper run-summary"},el("h2",{},"本次执行"),summary,el("hr",{}),total,start);
+  const hist=card(el("div",{class:"toolbar"},el("h2",{},"运行历史"),el("a",{href:"#history"},"全部记录")),
+    history.length?table(["模型","配置","状态","试验数","时间"],history.slice(0,8).map(r=>[el("a",{href:"#report/"+id(r.id)},r.model),r.suite,pill(r.status),String(r.total),new Date(r.created_at).toLocaleString()])):muted("尚无运行记录。"));
+  app.replaceChildren(el("h1",{},"触发评测"),el("div",{class:"run-layout"},main,right),hist);
   await loadCases(true,params.get("dataset"));
 }
 function stats(s) {
@@ -328,6 +522,8 @@ function renderTrial(t,run,stamp) {
         }),
         ...[["执行轨迹与资源消耗",full.process],["结果、产物和 diff",full.outcome ? {...full.outcome,screenshots:Object.keys(full.outcome.screenshots||{})} : null]].filter(x=>x[1]).map(([label,data])=>
           el("details",{},el("summary",{},label),el("pre",{},pretty(data)))),
+        ...Object.entries(full.outcome?.diff||{}).map(([name,value])=>el("details",{},el("summary",{},"文件 Diff · "+name),
+          el("pre",{class:"diff-view"},String(value).split("\n").map(line=>el("span",{class:line.startsWith("+")&&!line.startsWith("+++")?"diff-add":line.startsWith("-")&&!line.startsWith("---")?"diff-del":"diff-context"},line+"\n"))))),
         ...Object.entries(full.outcome?.screenshots||{}).map(([name,data])=>el("details",{},
           el("summary",{},"截图 · "+name),el("img",{alt:name,src:"data:image/png;base64,"+data,loading:"lazy",class:"screenshot"}))));
     } catch(e) {expanded.replaceChildren(el("p",{},e.message));}
@@ -338,11 +534,21 @@ async function report(run,stamp) {
   const r=await api("runs/"+id(run));
   if(!isCurrent(stamp)) return;
   const existing=document.querySelector("#live-report");
-  const content=[row(pill(r.status),el("a",{href:"#history?dataset="+id(r.dataset.id)},"返回历史")),
+  const filter=select([["","所有状态"],["pass","通过"],["fail","未通过"],["error","错误"],["pending","待人工"]]);filter.setAttribute("aria-label","试验状态");
+  const query=input("",{type:"search",placeholder:"搜索用例 ID","aria-label":"搜索用例 ID"});
+  const trialList=el("div");
+  function shown(){
+    const filtered=r.trials.filter(t=>(!filter.value||t.status===filter.value)&&t.case_id.toLowerCase().includes(query.value.toLowerCase().trim()));
+    trialList.replaceChildren(...filtered.map(t=>renderTrial(t,run,stamp)),...(filtered.length?[]:[muted("没有匹配试验。")]));
+  }
+  filter.addEventListener("change",shown);query.addEventListener("input",shown);shown();
+  const content=[el("div",{class:"toolbar"},row(el("a",{href:"#history?dataset="+id(r.dataset.id)},"返回历史"),pill(r.status)),
+      btn("导出报告摘要",()=>downloadJson("run-"+r.id+".json",r))),
     el("h1",{},r.suite.name),muted(r.dataset.name+" · "+r.options.model+" · "+r.options.executor+" · "+r.id.slice(0,8)),
-    card(el("h2",{},"结果概览"),stats(r.summary),r.error?el("p",{},r.error):null,
+    card(el("h2",{},"结果概览"),el("progress",{class:"report-progress",max:r.summary.total||1,value:r.summary.completed}),
+      stats(r.summary),r.error?el("p",{},r.error):null,
       table(["指标","平均分","已出分数"],Object.entries(r.summary.metrics).map(([k,v])=>[k,num(v.average),String(v.n)]))),
-    card(el("h2",{},"试验明细"),r.trials.map(t=>renderTrial(t,run,stamp)))];
+    card(el("div",{class:"toolbar"},el("h2",{},"试验明细（"+r.trials.length+"）"),row(filter,query)),trialList)];
   if(existing && r.status==="running" && existing.dataset.count===String(r.summary.completed)) {
     timer=setTimeout(()=>report(run,stamp).catch(e=>message(e.message,true)),1000);return;
   }
@@ -354,11 +560,13 @@ async function route() {
   const [path,query]=location.hash.slice(1).split("?");
   const [view,item]=(path||"datasets").split("/");
   const params=new URLSearchParams(query);
+  document.querySelector("#page-title").textContent=({datasets:"数据集",suites:"评测配置",run:"发起评测",report:"运行报告",history:"运行历史"})[view]||"运行历史";
   document.querySelectorAll("nav a").forEach(a=>{
     if(a.hash==="#"+(view==="report"?"history":view)) a.setAttribute("aria-current","page");else a.removeAttribute("aria-current");
   });
   try {
-    if(view==="datasets"||view==="suites") await documents(view,item,stamp);
+    if(view==="datasets") await datasetsPage(item,stamp);
+    else if(view==="suites") await documents(view,item,stamp);
     else if(view==="run") await runPage(params,stamp);
     else if(view==="report"&&item) await report(item,stamp);
     else await history(params,stamp);

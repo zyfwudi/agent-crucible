@@ -79,7 +79,7 @@ class Store:
     def start(self, suite_id, overrides, *, http=False):
         suite = self.get("suites", suite_id)
         ds = self.get("datasets", schema.key(overrides.get("dataset", suite["dataset"]), "dataset id"))
-        options = engine.options_for(overrides)
+        options = engine.options_for({**suite.get("run_defaults", {}), **overrides})
         if options["executor"] == "http" and not http:
             raise ValueError("HTTP agent adapter is not configured")
         cases = engine.choose(ds, options["case_ids"])
@@ -116,7 +116,7 @@ class Store:
             with self.db() as db:
                 db.execute("UPDATE runs SET status=?,error=? WHERE id=?", (status, error, run_id))
 
-    def history(self, limit=50):
+    def history(self, limit=50, dataset_id=None):
         with self.db() as db:
             rows = db.execute("""
                 SELECT id, created_at, status, error,
@@ -124,8 +124,10 @@ class Store:
                   json_extract(specification,'$.dataset.id') dataset,
                   json_extract(specification,'$.options.model') model,
                   json_extract(specification,'$.total') total
-                  FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
-            """, (limit,)).fetchall()
+                  FROM runs
+                  WHERE (? IS NULL OR json_extract(specification,'$.dataset.id')=?)
+                  ORDER BY created_at DESC, rowid DESC LIMIT ?
+            """, (dataset_id, dataset_id, limit)).fetchall()
         return [dict(row) for row in rows]
 
     def report(self, run_id, *, trials=True, compact=False):
@@ -163,6 +165,28 @@ class Store:
         if row is None:
             raise KeyError("Trial not found")
         return json.loads(row["body"])
+
+    def leaderboard(self, dataset_id):
+        """Latest completed run per model, grouped by comparable current-dataset cohorts."""
+        current = self.get("datasets", dataset_id)
+        version = digest(current)
+        groups = {}
+        for history in self.history(limit=50, dataset_id=dataset_id):
+            if history["status"] != "complete":
+                continue
+            r = self.report(history["id"], trials=False)
+            if r["dataset"]["version"] != version:
+                continue
+            opts = r["options"]
+            cohort = digest([r["suite_version"], opts["executor"], opts["case_ids"], opts["repeats"]])
+            group = groups.setdefault(cohort, dict(id=cohort, suite=r["suite"]["name"],
+                suite_id=r["suite"]["id"], suite_version=r["suite_version"], executor=opts["executor"],
+                case_count=len(opts["case_ids"]), repeats=opts["repeats"], rows=[]))
+            if any(row["model"] == opts["model"] for row in group["rows"]):
+                continue
+            group["rows"].append(dict(id=r["id"], model=opts["model"], summary=r["summary"],
+                                     created_at=r["created_at"], workers=opts["workers"], schedule=opts["schedule"]))
+        return list(groups.values())
 
     def compare(self, dataset_id, run_ids):
         if len(run_ids) < 2 or len(set(run_ids)) != len(run_ids):

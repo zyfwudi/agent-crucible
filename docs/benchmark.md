@@ -16,8 +16,9 @@ python -m crucible.bench compare demo FIRST_RUN_ID SECOND_RUN_ID
 python -m crucible.bench web --port 4601
 ```
 
-在 Web 打开 `http://127.0.0.1:4601`。先到数据集查看用例，或在「评测配置」编辑评估器，再到「发起评测」按名称、ID、标签筛选并选择用例。运行页保存报告，「运行历史」可选择同口径的几次运行做对比。Web 首次启动会补齐不存在的离线 demo，不覆盖同名配置。
+在 Web 打开 `http://127.0.0.1:4601`。先到数据集查看用例，或在「评测配置」编辑评估器，数据集页支持逐条添加、编辑、移除测试用例，以及 JSON 导入导出；模型表现按当前数据集版本和可比口径自动分组，显示每组最新完成的一次模型运行。评测配置支持逐条添加规则、固定值或用例预期、规则权重、默认执行参数及完整 JSON 编辑。再到「发起评测」按名称、ID、标签筛选并选择用例（可全选、反选、清空）；右侧实时计算试验数、轮次、并发和评估器数量。运行页保存报告，「运行历史」可选择同口径的几次运行做对比。Web 首次启动会补齐不存在的离线 demo，不覆盖同名配置。
 
+- 配置中的可选 `run_defaults` 可定义 `executor`、`model`、`repeats`、`workers`、`schedule`。CLI 与 Web 都以这些值作为默认；CLI 显式参数或 Web 本次覆盖优先。
 - CLI `--case CASE_ID` 可重复指定；不指定默认全选。`--dataset`、`--model`、`--repeats`、`--workers` 等均为本次覆盖。
 - `--schedule rounds` 等一轮全完才开始下一轮；`pool` 把全部重复试验放进同一个并发池。
 - `report --summary` 省略逐例详情；默认输出 JSON。 `run --fail-on-regression` 在有失败、异常或待复核试验时返回非零，适合 CI；它不自动与上次运行做回归比较。通过率以已完成评分（通过＋未通过）为分母，待人工和错误单独列出。全无有效评分时显示空值。
@@ -75,5 +76,7 @@ python -m crucible.bench run my-suite --executor http --model candidate
 ```
 
 受信任脚本：在可导入的本地 Python 模块实现 `score(payload)`，返回同样的分数字典。启动时用 `--plugin check=mymodule:score` 注册，定义 `{"type":"script","phase":"outcome","id":"custom","plugin":"check"}`。函数进程内运行、会被多线程调用，请只加载可信且有界的评分逻辑，不把它当作沙箱。
+
+Web 不提供虚假的沙箱开关：离线回放无需执行环境，真实 HTTP 模式的隔离、资源上限与页面渲染由外部运行器负责。报告可按用例 ID / 状态筛选、展开 diff 和轨迹、导出报告摘要。
 
 每次运行最多 1,000 个试验，CLI 和 Web 都会落盘每条结果。Web 一次执行一批；运行被进程强制终止时已保存试验可读，不支持自动续跑。

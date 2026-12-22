@@ -12,7 +12,7 @@ python -m crucible.bench run demo --model demo-balanced
 python -m crucible.bench web --port 4601
 ```
 
-打开 `http://127.0.0.1:4601`：维护数据集与评测配置、筛选用例、重复并发跑测、查看逐例轨迹和产物差异、做人工评分及同口径模型对比。CLI 与 Web 共用 Python 引擎和 SQLite 历史。
+打开 `http://127.0.0.1:4601`：逐条维护数据集、配置评估规则、设置默认执行参数、筛选用例、重复并发跑测、查看逐例轨迹和产物差异、做人工评分及当前数据集同口径模型对比。CLI 与 Web 共用 Python 引擎和 SQLite 历史。
 
 过程评测看工具、步骤、耗时和 Token；结果评测看回答、文本产物、diff 和已有截图。支持断言、加权规则、LLM 裁判适配器、本地 Python 评分插件及人工复核。截图对比可选装 Pillow；不自动渲染页面。
 

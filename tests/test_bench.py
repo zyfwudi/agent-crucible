@@ -73,6 +73,34 @@ class BenchTests(TestCase):
         demo.seed(self.store)
         self.assertTrue(self.store.get("datasets", "demo")["cases"][0]["prompt"].endswith(" changed"))
 
+    def test_suite_defaults_leaderboard_and_cli_override(self):
+        suite = self.store.get("suites", "demo")
+        suite["run_defaults"] = {"executor":"replay","model":"demo-fast","repeats":2,"workers":1,"schedule":"pool"}
+        self.store.save("suites", suite)
+        a = self.run_demo()
+        self.assertEqual(a["summary"]["total"], 6)
+        self.assertEqual(a["options"]["model"], "demo-fast")
+        self.assertEqual(a["options"]["workers"], 1)
+        self.assertEqual(a["options"]["schedule"], "pool")
+        b = self.run_demo(model="demo-balanced")
+        c = self.run_demo(model="demo-fast")
+        d = self.run_demo(model="demo-balanced", case_ids=["flow"])
+        groups = self.store.leaderboard("demo")
+        self.assertEqual(len(groups), 2)
+        all_cases = next(g for g in groups if g["case_count"] == 3)
+        self.assertEqual({row["id"] for row in all_cases["rows"]}, {b["id"],c["id"]})
+        cli = [sys.executable,"-m","crucible.bench","--db",self.db]
+        result = json.loads(subprocess.check_output(cli+["run","demo","--repeats","1"],text=True))
+        self.assertEqual(result["options"]["model"], "demo-fast")
+        self.assertEqual(result["summary"]["total"],3)
+        ds = self.store.get("datasets","demo")
+        ds["cases"][0]["prompt"]+=" changed"
+        self.store.save("datasets", ds)
+        self.assertEqual(self.store.leaderboard("demo"),[])
+        suite["run_defaults"]["workers"]=0
+        with self.assertRaises(ValueError):
+            self.store.save("suites",suite)
+
     def test_manual_grades_persist_and_recalculate(self):
         s = self.store.get("suites", "demo")
         s["evaluators"] = [dict(id="human", type="manual", phase="outcome", threshold=.75)]
@@ -230,6 +258,8 @@ class BenchTests(TestCase):
                 time.sleep(.03)
             self.assertEqual(json.loads(r)["summary"]["pass"],1)
             self.assertIn("process",json.loads(call("api/runs/"+run_id+"/trial/flow/1")[1]))
+            groups = json.loads(call("api/datasets/demo/leaderboard")[1])
+            self.assertEqual(groups[0]["rows"][0]["id"], run_id)
         cli = [sys.executable,"-m","crucible.bench","--db",self.db]
         report = subprocess.check_output(cli+["report",run_id],text=True)
         self.assertEqual(json.loads(report)["trials"][0]["case_id"],"flow")
